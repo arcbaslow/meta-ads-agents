@@ -1,18 +1,6 @@
----
-name: meta-ads-delivery
-description: "Stalled delivery diagnosis. Finds ad sets that spend little or nothing and explains why: bid or cost cap below the account's real CPA, learning limited, budget too small for the optimisation event, or an issue Meta reports. Use when user says 'not spending', 'not delivering', 'stalled', 'learning limited', 'cost cap', 'bid cap', 'why did delivery stop'."
-user-invokable: true
-argument-hint: "<account-id> [--days N]"
-license: MIT
-metadata:
-  author: arcbaslow
-  version: "1.0.0"
-  category: meta-ads
----
-
 # Meta Ads Delivery Diagnosis
 
-**Invocation:** `/meta-ads delivery <account-id>` or "Why is this ad set not spending?"
+**Usage:** `/meta-ads delivery <account-id> [--days N]` or "Why is this ad set not spending?"
 
 ## Process
 

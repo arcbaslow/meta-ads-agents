@@ -1,16 +1,6 @@
----
-name: meta-ads-audit
-description: "Full Meta Ads account audit with parallel agent delegation. Analyzes performance, creatives, audiences, events, budget, structure, and attribution. Use when user says 'audit', 'full analysis', 'analyze my account', 'account health check'."
-user-invokable: true
-argument-hint: "<account-id> [--days N]"
-license: MIT
-metadata:
-  author: arcbaslow
-  version: "1.0.0"
-  category: meta-ads
----
-
 # Full Meta Ads Account Audit
+
+**Usage:** `/meta-ads audit <account-id> [--days N]`
 
 ## Process
 

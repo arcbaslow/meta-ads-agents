@@ -7,6 +7,8 @@ Versioning is [semantic](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Breaking for plugin users: the plugin ships one skill, `meta-ads`. The separate `meta-ads-*` skills are now files under `skills/meta-ads/commands/`, so direct commands such as `/meta-ads-audit` are gone; use `/meta-ads audit`.
+
 ### Added
 
 - `scripts/meta_mcp.py`, a write path for MCP hosts, after the owner's decision of 2026-11-26

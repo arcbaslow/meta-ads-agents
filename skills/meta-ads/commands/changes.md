@@ -1,18 +1,6 @@
----
-name: meta-ads-changes
-description: "Change history correlated with performance. Reads the ad account activity log and compares each entity's metrics before and after every change. Use when user says 'what changed', 'why did it drop', 'who edited', 'change history', 'activity log', 'before and after'."
-user-invokable: true
-argument-hint: "<account-id> [--days N] [--window N] [--level adset|ad] [--action-type TYPE]"
-license: MIT
-metadata:
-  author: arcbaslow
-  version: "1.0.0"
-  category: meta-ads
----
-
 # Meta Ads Change History
 
-**Invocation:** `/meta-ads changes <account-id>` or "What changed before CPA went up?"
+**Usage:** `/meta-ads changes <account-id> [--days N] [--window N] [--level adset|ad] [--action-type TYPE]` or "What changed before CPA went up?"
 
 ## Process
 

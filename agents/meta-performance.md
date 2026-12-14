@@ -44,4 +44,4 @@ Provide a structured analysis:
 - **Anomalies**: Unusual spend or performance spikes/drops
 - **Recommendations**: Prioritized list (Critical > High > Medium > Low)
 
-Load `references/benchmarks.md` to contextualize metrics against industry averages.
+Load `skills/meta-ads/references/benchmarks.md` to contextualize metrics against industry averages.
