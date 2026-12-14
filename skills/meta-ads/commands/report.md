@@ -1,18 +1,6 @@
----
-name: meta-ads-report
-description: "Generate PDF or HTML reports from Meta Ads analysis. Use when user says 'report', 'PDF', 'export', 'client report'."
-user-invokable: true
-argument-hint: "<account-id> [--html] [--days N] [--compare]"
-license: MIT
-metadata:
-  author: arcbaslow
-  version: "1.0.0"
-  category: meta-ads
----
-
 # Meta Ads Report Generation
 
-**Invocation:** `/meta-ads report <account-id>`
+**Usage:** `/meta-ads report <account-id> [--html] [--days N] [--compare]`
 
 ## Process
 

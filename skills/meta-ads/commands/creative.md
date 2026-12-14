@@ -1,18 +1,6 @@
----
-name: meta-ads-creative
-description: "Creative analysis with fatigue detection. Identifies winning patterns and recommends refreshes. Use when user says 'creative', 'fatigue', 'which ads work best', 'creative refresh'."
-user-invokable: true
-argument-hint: "<account-id> [--days N]"
-license: MIT
-metadata:
-  author: arcbaslow
-  version: "1.0.0"
-  category: meta-ads
----
-
 # Meta Ads Creative Analysis
 
-**Invocation:** `/meta-ads creative <account-id>` or "Which creatives are fatigued?"
+**Usage:** `/meta-ads creative <account-id> [--days N]` or "Which creatives are fatigued?"
 
 ## Process
 
