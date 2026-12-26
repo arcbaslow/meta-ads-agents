@@ -166,6 +166,8 @@ python scripts/meta_changes.py --account act_123456789 --level ad --action-type 
 
 Reads the ad account activity log and daily insights, and for every change to a campaign, ad set or ad compares spend per day, CPM and CTR (and CPA, when an action type is given) over the days before and after it. Changes followed by a move of 30% or more are listed first. This is a before and after comparison: it shows what moved together, not what caused it.
 
+The report uses the ad account’s `timezone_name` to group edits and compare closed calendar days through yesterday. Insights retain their original daily labels. The edit day is excluded. Conversions can still arrive after a day closes. Entries with unreadable or offset-free timestamps appear as raw evidence in `not_evaluated`. If the named zone is unavailable, the report retrieves a wider UTC activity range, leaves period dates null and skips comparisons. The `tzdata` dependency supplies zone rules on Windows and other systems without a system database.
+
 ### Caching and API behavior
 
 Responses use a 15-minute JSON cache under the OS temporary directory, in `claude-meta-ads/`. Pass `--no-cache` to refresh a query. Retryable rate-limit errors and network failures use exponential backoff.
