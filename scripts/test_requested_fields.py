@@ -62,6 +62,8 @@ class RecordingAccount:
 
         def call(fields=None, params=None):
             RecordingAccount.calls.append((edge, list(fields or []), dict(params or {})))
+            if fields == ["timezone_name"]:
+                return {"timezone_name": "UTC"}
             return []
 
         return call

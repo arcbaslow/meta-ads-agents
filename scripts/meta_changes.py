@@ -10,8 +10,10 @@ shift, and it changes nothing in the account.
 
 import argparse
 import json
+import re
 import sys
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import meta_auth
 import meta_campaigns
@@ -36,21 +38,38 @@ def parse_extra_data(raw):
         return raw
 
 
-def event_day(event_time):
-    """The UTC date of a log entry as YYYY-MM-DD, or None if it cannot be read.
+def account_zone(name):
+    """A current UTC offset cannot describe historical account days."""
+    if isinstance(name, str) and name.isascii():
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+    return None
 
-    The API returns an ISO 8601 string. A Unix timestamp is accepted too.
-    """
-    text = str(event_time or "")
-    if text.isdigit():
-        return datetime.fromtimestamp(int(text), tz=timezone.utc).date().isoformat()
+
+def event_day(event_time, zone=timezone.utc):
+    """Convert Unix seconds or an offset-bearing Graph datetime to an account date."""
+    text = str(event_time)
     try:
-        return date.fromisoformat(text[:10]).isoformat()
-    except ValueError:
+        if text.isascii() and text.isdigit():
+            instant = datetime.fromtimestamp(int(text), tz=timezone.utc)
+        else:
+            # Python 3.10 fromisoformat lacks Z and compact offsets. Reject
+            # impossible offset minutes instead of normalizing them silently.
+            if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?"
+                                r"(?:Z|[+-]\d\d:?[0-5]\d)", text):
+                return None
+            fmt = "%Y-%m-%dT%H:%M"
+            if text[16:17] == ":":
+                fmt += ":%S.%f" if "." in text else ":%S"
+            instant = datetime.strptime(text, fmt + "%z")
+        return instant.astimezone(zone).date().isoformat()
+    except (ValueError, OverflowError, OSError):
         return None
 
 
-def group_changes(activities):
+def group_changes(activities, zone=timezone.utc, skipped=None):
     """Merge the log entries for one object on one day into a single change.
 
     One edit in Ads Manager often writes several entries. Evaluating each
@@ -61,7 +80,12 @@ def group_changes(activities):
     # events do not depend on the order the API returned the entries in.
     for entry in sorted(activities, key=lambda e: json.dumps(e, sort_keys=True, default=str)):
         object_id = entry.get("object_id")
-        day = event_day(entry.get("event_time"))
+        day = event_day(entry.get("event_time"), zone) if zone else None
+        if day is None and skipped is not None:
+            skipped.append({"date": None, "object_id": object_id,
+                            "object_name": entry.get("object_name"), "raw": entry,
+                            "reason": "unknown account timezone" if not zone
+                            else "missing or invalid event instant"})
         if not object_id or not day:
             continue
         event_time = str(entry["event_time"])
@@ -172,17 +196,24 @@ def evaluate_change(group, rows, level, window, data_until, threshold, action_ty
     }, None
 
 
-def correlate(activities, rows, level, days, window, threshold, action_type=None, today=None):
+def correlate(activities, rows, level, days, window, threshold, action_type=None, today=None,
+              timezone_name=None):
     """Build the change report from fetched data. Pure: no API calls."""
-    today = today or date.today()
-    data_until = today - timedelta(days=1)
+    zone = account_zone(timezone_name)
+    if zone and today is None:
+        today = datetime.now(zone).date()
+    since = (today - timedelta(days=days)).isoformat() if zone else None
+    data_until = today - timedelta(days=1) if zone else None
     # Float sums depend on the order of their terms, so the rows are put in
     # a fixed order before anything is added up.
     rows = sorted(rows, key=lambda r: json.dumps(r, sort_keys=True, default=str))
     series, levels = index_rows(rows)
 
     changes, account_events, skipped = [], [], []
-    for group in group_changes(activities):
+    for group in group_changes(activities, zone, skipped):
+        # Clip the padded activity query to the same closed days as Insights.
+        if not since <= group["date"] < today.isoformat():
+            continue
         object_id = group["object_id"]
         if object_id not in series:
             account_events.append(group)
@@ -210,8 +241,9 @@ def correlate(activities, rows, level, days, window, threshold, action_type=None
         key=lambda c: (-abs(c["largest_shift"]["change_pct"]), c["date"], c["object_id"]))
     return {
         "status": "ok",
-        "period": {"since": (today - timedelta(days=days)).isoformat(),
-                   "until": data_until.isoformat(), "days": days},
+        "timezone_name": zone.key if zone else None,
+        "period": {"since": since, "until": data_until.isoformat() if zone else None,
+                   "days": days},
         "level": level,
         "comparison_window_days": window,
         "shift_threshold_pct": threshold,
@@ -238,21 +270,42 @@ def correlate(activities, rows, level, days, window, threshold, action_type=None
     }
 
 
-def fetch_inputs(account_id, access_token, days, window, level, no_cache=False):
+def fetch_inputs(account_id, access_token, days, window, level, no_cache=False, as_of=None):
     """Fetch the activity log and the daily insights, both through the cache."""
     from facebook_business.adobjects.adaccount import AdAccount
 
     api = meta_utils.init_api(access_token)
     account = AdAccount(account_id, api=api)
-    today = date.today()
+    as_of = as_of or datetime.now(timezone.utc)
+    if as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
     retry = meta_campaigns.api_call_with_retry
     plain = meta_campaigns.to_plain
 
-    activity_params = {
-        "since": (today - timedelta(days=days)).isoformat(),
-        "until": today.isoformat(),
-        "limit": 500,
-    }
+    metadata = meta_utils.cached(
+        account_id, "changes_timezone", no_cache=no_cache,
+        fetch=lambda: retry(lambda: dict(account.api_get(fields=["timezone_name"]))))
+    zone = account_zone(metadata.get("timezone_name"))
+    # Without a zone, retrieve raw evidence over a wider UTC interval only.
+    clock = zone or timezone.utc
+    today = as_of.astimezone(clock).date()
+    start = today - timedelta(days=days if zone else days + 1)
+    # Request instants, padding the lower bound to include midnight even
+    # with an exclusive since. correlate discards either boundary's spill.
+    since = int(datetime.combine(start, datetime.min.time(), clock).timestamp()) - 1
+    until = int(datetime.combine(today, datetime.min.time(), clock).timestamp()
+                if zone else as_of.timestamp())
+    activity_params = {"since": since, "until": until, "limit": 500}
+    # Keep unknown-zone evidence cacheable through the normal TTL.
+    cache_until = until if zone else today.isoformat()
+    activities = meta_utils.cached(
+        account_id, f"changes_activities_{since}_{cache_until}", no_cache=no_cache,
+        fetch=lambda: retry(lambda: [
+            plain(dict(a))
+            for a in account.get_activities(fields=ACTIVITY_FIELDS, params=activity_params)]))
+    if not zone:
+        return activities, [], None, None
+
     # The insights reach further back than the log so that the earliest
     # change still has a full "before" window.
     insight_params = {
@@ -264,20 +317,18 @@ def fetch_inputs(account_id, access_token, days, window, level, no_cache=False):
     }
     insight_fields = INSIGHT_FIELDS + (["ad_id"] if level == "ad" else [])
 
-    activities = meta_utils.cached(
-        account_id, f"changes_activities_{days}d", no_cache=no_cache,
-        fetch=lambda: retry(lambda: [
-            plain(dict(a))
-            for a in account.get_activities(fields=ACTIVITY_FIELDS, params=activity_params)]))
+    dates = insight_params["time_range"]
+    zone_key = zone.key.replace("/", "_")
     rows = meta_utils.cached(
-        account_id, f"changes_insights_{level}_{days}d_{window}w", no_cache=no_cache,
+        account_id, f"changes_insights_{level}_{zone_key}_{dates['since']}_{dates['until']}",
+        no_cache=no_cache,
         fetch=lambda: retry(lambda: [
             plain(dict(r))
             for r in account.get_insights(fields=insight_fields, params=insight_params)]))
-    return activities, rows
+    return activities, rows, today, zone.key
 
 
-def main():
+def main(as_of=None):
     parser = argparse.ArgumentParser(
         description="Correlate the Meta Ads activity log with performance shifts")
     parser.add_argument("--account", required=True, type=meta_utils.account_id_arg,
@@ -304,10 +355,10 @@ def main():
         print(json.dumps({"status": "error", "message": meta_auth.NO_TOKEN_MESSAGE}))
         sys.exit(1)
 
-    activities, rows = fetch_inputs(args.account, token, args.days, args.window, args.level,
-                                    args.no_cache)
+    activities, rows, today, timezone_name = fetch_inputs(
+        args.account, token, args.days, args.window, args.level, args.no_cache, as_of=as_of)
     result = correlate(activities, rows, args.level, args.days, args.window, args.threshold,
-                       args.action_type)
+                       args.action_type, today=today, timezone_name=timezone_name)
     result["account_id"] = args.account
     print(json.dumps(result, indent=2))
 

@@ -5,11 +5,12 @@ import io
 import json
 import random
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 import meta_changes
 import meta_utils
+import pytest
 
 TODAY = date(2026, 9, 30)
 PURCHASE = "offsite_conversion.fb_pixel_purchase"
@@ -45,7 +46,7 @@ def event(object_id, days_ago, event_type="update_ad_set_budget", hour=10, **ext
 
 def run(activities, insight_rows, **overrides):
     options = {"level": "adset", "days": 14, "window": 3, "threshold": 30.0,
-               "action_type": None, "today": TODAY}
+               "action_type": None, "today": TODAY, "timezone_name": "UTC"}
     options.update(overrides)
     return meta_changes.correlate(activities, insight_rows, **options)
 
@@ -244,27 +245,31 @@ class FakeAccount:
     def __init__(self, *args, **kwargs):
         pass
 
+    def api_get(self, fields):
+        FakeAccount.calls.append(("metadata", fields))
+        return {"timezone_name": "UTC"}
+
     def get_activities(self, fields=None, params=None):
         FakeAccount.calls.append(("activities", params))
         return [event("a1", 5)]
 
     def get_insights(self, fields=None, params=None):
         FakeAccount.calls.append(("insights", params, fields))
-        first = date.today() - timedelta(days=5)
+        first = TODAY - timedelta(days=5)
         return [{"campaign_id": "c1", "adset_id": "a1",
                  "date_start": (first + timedelta(days=offset)).isoformat(),
                  "spend": "50", "impressions": "1000", "clicks": "20"}
                 for offset in range(-12, 5)]
 
 
-def run_main(argv):
+def run_main(argv, as_of=datetime(2026, 9, 30, tzinfo=timezone.utc)):
     out = io.StringIO()
     with mock.patch.object(sys, "argv", ["meta_changes.py"] + argv), \
             mock.patch.dict("os.environ", {"META_ACCESS_TOKEN": "placeholder"}), \
             mock.patch("facebook_business.adobjects.adaccount.AdAccount", FakeAccount), \
             mock.patch.object(meta_utils, "init_api", return_value=None), \
             contextlib.redirect_stdout(out):
-        meta_changes.main()
+        meta_changes.main(as_of=as_of)
     return json.loads(out.getvalue())
 
 
@@ -273,8 +278,9 @@ def test_insights_reach_back_one_window_before_the_log():
     run_main(["--account", "act_1", "--days", "14", "--window", "3"])
     activities = [c for c in FakeAccount.calls if c[0] == "activities"][0][1]
     insights = [c for c in FakeAccount.calls if c[0] == "insights"][0][1]
-    today = date.today()
-    assert activities["since"] == (today - timedelta(days=14)).isoformat()
+    today = TODAY
+    assert activities["since"] == datetime(2026, 9, 16, tzinfo=timezone.utc).timestamp() - 1
+    assert activities["until"] == datetime(2026, 9, 30, tzinfo=timezone.utc).timestamp()
     assert insights["time_range"]["since"] == (today - timedelta(days=17)).isoformat()
     assert insights["time_range"]["until"] == (today - timedelta(days=1)).isoformat()
     assert insights["time_increment"] == "1"
@@ -291,12 +297,12 @@ def test_every_call_goes_through_the_cache():
     FakeAccount.calls = []
     first = run_main(["--account", "act_1"])
     second = run_main(["--account", "act_1"])
-    assert len(FakeAccount.calls) == 2
+    assert len(FakeAccount.calls) == 3
     assert first == second
     assert first["account_id"] == "act_1"
     assert first["summary"]["changes"] == 1
     run_main(["--account", "act_1", "--no-cache"])
-    assert len(FakeAccount.calls) == 4
+    assert len(FakeAccount.calls) == 6
 
 
 def test_requested_activity_fields_exist_in_the_sdk():
@@ -304,3 +310,75 @@ def test_requested_activity_fields_exist_in_the_sdk():
 
     known = {v for k, v in vars(AdActivity.Field).items() if not k.startswith("_")}
     assert set(meta_changes.ACTIVITY_FIELDS) <= known
+
+
+def test_equivalent_instants_exclude_the_kolkata_change_day():
+    epoch = int(datetime(2026, 12, 23, 19, tzinfo=timezone.utc).timestamp())
+    entries = [event("a1", 5, event_time=t) for t in (
+        epoch, str(epoch), "2026-12-23T19:00Z", "2026-12-24T00:30:00+0530",
+        "2026-12-23T11:00:00-08:00")]
+    data = [{"adset_id": "a1", "date_start": f"2026-12-{day}", "spend": spend}
+            for day, spend in enumerate([100, 100, 10, 100], 22)]
+    options = {"today": date(2026, 12, 26), "window": 1}
+    assert run(entries, data, **options)["shifts"][0]["change_pct"] == -90
+    result = run(entries, data, timezone_name="Asia/Kolkata", **options)
+    change, = result["changes"]
+    assert change["date"] == "2026-12-24"
+    assert len(change["events"]) == len(entries)
+    assert change["change_pct"]["spend_per_day"] == 0
+    assert result["shifts"] == []
+
+
+@pytest.mark.parametrize("stamp", [None, "2026-09-25", "2026-09-25T09:00:00",
+                                   "2026-09-25T12:00:00+0560", "9" * 100])
+def test_unresolved_instant_preserves_evidence(stamp):
+    entry = event("a1", 5, event_time=stamp)
+    result = run([entry], steady_then_half())
+    assert result["not_evaluated"][0]["raw"] == entry
+    assert result["changes"] == result["shifts"] == []
+
+
+@pytest.mark.parametrize("name", [None, "No/Such_Zone", "../UTC", 5.5])
+def test_cli_unknown_zone_does_not_use_current_offset(name):
+    with mock.patch.object(FakeAccount, "api_get", return_value={
+            "timezone_name": name, "timezone_offset_hours_utc": 5.5}), \
+            mock.patch.object(FakeAccount, "get_insights") as insights:
+        result = run_main(["--account", "act_1"])
+    insights.assert_not_called()
+    assert result["period"]["until"] is None
+    assert result["not_evaluated"][0]["raw"] == event("a1", 5)
+    assert result["changes"] == result["shifts"] == []
+
+
+def test_cli_local_midnight_invalidates_both_ranges():
+    args = ["--account", "act_1", "--days", "2", "--window", "1", "--json"]
+    entries = [event("a1", 5, event_time=f"2026-12-{d}T08:00:00Z") for d in (23, 24, 25)]
+    data = [{"adset_id": "a1", "date_start": f"2026-12-{d}", "spend": 100}
+            for d in (22, 23, 24, 25)]
+    with mock.patch.object(FakeAccount, "api_get",
+                           return_value={"timezone_name": "America/Los_Angeles"}) as metadata, \
+            mock.patch.object(FakeAccount, "get_activities", return_value=entries) as log, \
+            mock.patch.object(FakeAccount, "get_insights", return_value=data) as insights:
+        first = run_main(args, datetime(2026, 12, 26, 2, tzinfo=timezone.utc))
+        second = run_main(args, datetime(2026, 12, 26, 8, tzinfo=timezone.utc))
+    metadata.assert_called_once_with(fields=["timezone_name"])
+    assert log.call_count == insights.call_count == 2
+    assert [call.kwargs["params"]["time_range"] for call in insights.call_args_list] == [
+        {"since": "2026-12-22", "until": "2026-12-24"},
+        {"since": "2026-12-23", "until": "2026-12-25"}]
+    assert [r["period"]["until"] for r in (first, second)] == ["2026-12-24", "2026-12-25"]
+    assert [[c["date"] for c in r["changes"]] for r in (first, second)] == [
+        ["2026-12-23"], ["2026-12-24"]]
+    assert [r["not_evaluated"][0]["date"] for r in (first, second)] == [
+        "2026-12-24", "2026-12-25"]
+
+
+@pytest.mark.parametrize("month,day_after,hours", [(3, 9, 23), (11, 2, 25)])
+def test_cli_dst_uses_calendar_midnights(month, day_after, hours):
+    with mock.patch.object(FakeAccount, "api_get",
+                           return_value={"timezone_name": "America/Los_Angeles"}), \
+            mock.patch.object(FakeAccount, "get_activities", return_value=[]) as log:
+        run_main(["--account", "act_1", "--days", "1"],
+                 datetime(2026, month, day_after, 12, tzinfo=timezone.utc))
+    params = log.call_args.kwargs["params"]
+    assert params["until"] - params["since"] - 1 == hours * 3600

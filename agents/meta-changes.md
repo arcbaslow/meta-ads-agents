@@ -22,7 +22,7 @@ The script does the arithmetic. Do not recompute it.
 - `shifts`: the changes followed by a move of at least `shift_threshold_pct` in one of those metrics, largest first.
 - `status_changed`: the entity was paused or resumed that day. Spend moves by definition, so do not present that shift as a finding.
 - `other_changes_in_window`: how many other changes touched the same entity within the window. Above zero, the shift cannot be assigned to one change.
-- `not_evaluated`: changes too recent to have a complete day after them.
+- `not_evaluated`: recent changes with no closed day after them, plus raw entries with an unknown time or account zone. Mention these gaps before concluding there were no edits.
 - `unmatched_log_entries`: log entries for objects with no insights rows at this level, such as the account, audiences, entities that did not deliver, and ads when `--level` is `adset`.
 
 ## Answering "what changed before this dropped"
@@ -36,7 +36,7 @@ The script does the arithmetic. Do not recompute it.
 
 This is a before and after comparison around each edit. It shows that a shift followed a change. It does not show that the change caused it. Say "followed by", not "caused". A three-day window is short and noisy for low-volume ad sets, so give the absolute numbers next to every percentage.
 
-Log times are UTC and insights days are in the account's time zone, so an edit near midnight can sit one day off. The change day is excluded from both sides for that reason.
+The report groups edits by account date and excludes the edit day from both windows. A closed day can still receive late conversions.
 
 ## Output Format
 
